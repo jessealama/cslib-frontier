@@ -28,12 +28,7 @@ jobs:
         arm: [image]
         # Commits of `main` on both sides of the cslib bump #12186 (63e8565 -> 25276c4).
         commit:
-          - { label: before-3, sha: 5026d7a85c6967f0eb83e1f2e3e830fa1f6d7af8 }
-          - { label: before-2, sha: a7df4251d9bf70fabd23251dd16044efa4df4f23 }
           - { label: before-1, sha: 2032f159ca00e58590141bdf6709884b614f2741 }
-          - { label: bump, sha: f0598d5e3db01af19987b9c0ee737d89bc7b179e }
-          - { label: after-1, sha: 902826d081096e6cf06a6987bf61b4470a561009 }
-          - { label: after-2, sha: 457d0a14bb2448b03eae0f1809d589f11fdb8d7b }
     steps:
       - name: Check out the experiment's scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,3 +95,57 @@ jobs:
         run: |
           echo "IMAGE_EXPERIMENT_RESULT arm=$ARM commit=$LABEL image_matched=${MATCHED:-n/a} packages_cache_hit=${PACKAGES_HIT:-n/a} dependency_modules_built=${DEPENDENCIES_BUILT:-n/a} frontier_modules_built=${FRONTIER_BUILT:-n/a}" | tee -a "$GITHUB_STEP_SUMMARY"
           df -h / "$GITHUB_WORKSPACE" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Why is the first use of the image's files slow? Time raw reads of the image's files, then the
+  # same no-op dependency build twice: if the second is fast, the first paid for first reads.
+  probe:
+    name: probe first reads
+    runs-on: namespace-profile-cslib-image-exp-image
+    timeout-minutes: 30
+    steps:
+      - name: Describe the disks
+        run: |
+          df -hT / /opt/cslib-deps "$HOME" || true
+          lsblk || true
+          grep -E ' / | /opt' /proc/mounts || true
+      - name: Read 1 GB of Mathlib outputs
+        run: |
+          cd /opt/cslib-deps/.lake/packages/mathlib/.lake/build/lib/lean/Mathlib
+          find Algebra -type f > "$RUNNER_TEMP/all.txt"
+          head -n 4000 "$RUNNER_TEMP/all.txt" > "$RUNNER_TEMP/sample.txt"
+          start=$(date +%s.%N)
+          bytes=$(xargs -d '\n' cat < "$RUNNER_TEMP/sample.txt" | wc -c)
+          end=$(date +%s.%N)
+          python3 -c "print(f'PROBE first_read bytes={$bytes} seconds={$end - $start:.1f} MB_per_s={$bytes / 1e6 / ($end - $start):.0f}')"
+          start=$(date +%s.%N)
+          xargs -d '\n' cat < "$RUNNER_TEMP/sample.txt" | wc -c
+          end=$(date +%s.%N)
+          python3 -c "print(f'PROBE second_read seconds={$end - $start:.1f}')"
+      - name: List every file of the packages
+        run: |
+          start=$(date +%s.%N)
+          files=$(find /opt/cslib-deps/.lake/packages -type f | wc -l)
+          end=$(date +%s.%N)
+          python3 -c "print(f'PROBE list files={$files} seconds={$end - $start:.1f}')"
+      - name: Start the toolchain
+        run: |
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          cd /opt/cslib-deps
+          start=$(date +%s.%N)
+          "$HOME/.elan/bin/lake" --version
+          end=$(date +%s.%N)
+          python3 -c "print(f'PROBE lake_version seconds={$end - $start:.1f}')"
+      - name: Build the dependencies in the image's own project (first)
+        working-directory: /opt/cslib-deps
+        run: |
+          start=$(date +%s.%N)
+          lake build Cslib | tail -n 3
+          end=$(date +%s.%N)
+          python3 -c "print(f'PROBE build_first seconds={$end - $start:.1f}')"
+      - name: Build the dependencies in the image's own project (second)
+        working-directory: /opt/cslib-deps
+        run: |
+          start=$(date +%s.%N)
+          lake build Cslib | tail -n 3
+          end=$(date +%s.%N)
+          python3 -c "print(f'PROBE build_second seconds={$end - $start:.1f}')"
