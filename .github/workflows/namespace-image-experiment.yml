@@ -24,7 +24,8 @@ jobs:
       # Two at a time, so the experiment leaves the workspace's vCPU limit to upstream's builds.
       max-parallel: 2
       matrix:
-        arm: [plain, image]
+        # The plain arm ran in the first push (run 48015302379); only the image arm is repeated.
+        arm: [image]
         # Commits of `main` on both sides of the cslib bump #12186 (63e8565 -> 25276c4).
         commit:
           - { label: before-3, sha: 5026d7a85c6967f0eb83e1f2e3e830fa1f6d7af8 }

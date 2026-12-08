@@ -3,9 +3,9 @@
 
 The image (see `Dockerfile` in this directory) records what it was built from in
 `/opt/cslib-deps`. This script compares that record with the checkout's `lean-toolchain` and
-`lake-manifest.json`. On a match it moves the image's packages to `.lake/packages`, puts elan on
-the path and sets the step output `matched=true`. Otherwise it changes nothing and sets
-`matched=false`, and the job runs its ordinary setup steps.
+`lake-manifest.json`. On a match it bind-mounts the image's packages at `.lake/packages`, puts
+elan on the path and sets the step output `matched=true`. Otherwise it sets `matched=false`, and
+the job runs its ordinary setup steps.
 
 It always exits 0: a missing or stale image costs time, never a failed job.
 
@@ -13,7 +13,7 @@ Usage: use_image.py [checkout]   (default: the current directory)
 """
 import json
 import os
-import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -63,18 +63,21 @@ def main() -> int:
         if reason is None:
             source = IMAGE / ".lake" / "packages"
             target = checkout / ".lake" / "packages"
-            target.parent.mkdir(exist_ok=True)
-            report["same_filesystem"] = source.stat().st_dev == target.parent.stat().st_dev
+            # The runner's root is an overlay file system, where renaming a directory of the image
+            # copies it (8 GB took 519 s). A bind mount makes it visible in place at once.
+            target.mkdir(parents=True)
             start = time.monotonic()
-            shutil.move(source, target)
-            report["move_seconds"] = round(time.monotonic() - start, 2)
+            subprocess.run(
+                ["sudo", "-n", "mount", "--bind", str(source), str(target)], check=True
+            )
+            report["mount_seconds"] = round(time.monotonic() - start, 2)
             report["matched"] = True
             if "GITHUB_PATH" in os.environ:
                 with open(os.environ["GITHUB_PATH"], "a") as path_file:
                     path_file.write(f"{Path.home() / '.elan' / 'bin'}\n")
         else:
             report["reason"] = reason
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         report["reason"] = f"{type(error).__name__}: {error}"
     print(f"IMAGE_EXPERIMENT {json.dumps(report, sort_keys=True)}")
     if "GITHUB_OUTPUT" in os.environ:

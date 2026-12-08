@@ -7,7 +7,7 @@ and is not wired into `lean_action_ci.yml`.
 - `Dockerfile` builds the image. Its one input is `CSLIB_REV`; cslib's own `lean-toolchain` and
   `lake-manifest.json` determine everything else.
 - `use_image.py` runs in a job. It compares the image's record with the checkout and, on a match,
-  moves the packages into place. On a mismatch the job runs today's setup steps.
+  bind-mounts the packages into place. On a mismatch the job runs today's setup steps.
 - `.github/workflows/namespace-image-experiment.yml` compares the two setups on commits of `main`
   on both sides of a cslib bump.
 
