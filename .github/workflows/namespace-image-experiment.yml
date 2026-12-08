@@ -1,0 +1,101 @@
+name: Namespace image experiment
+
+# Throwaway: compares today's Lean setup with a Namespace runner image that carries the toolchain
+# and built dependencies for one cslib revision (scripts/ci/namespace-image/README.md). It runs on
+# pushes to its own branch only and is not meant to be merged.
+on:
+  push:
+    branches: [ci/namespace-image-experiment]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: namespace-image-experiment
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.arm }} / ${{ matrix.commit.label }}
+    runs-on: namespace-profile-cslib-image-exp-${{ matrix.arm }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      # Two at a time, so the experiment leaves the workspace's vCPU limit to upstream's builds.
+      max-parallel: 2
+      matrix:
+        arm: [plain, image]
+        # Commits of `main` on both sides of the cslib bump #12186 (63e8565 -> 25276c4).
+        commit:
+          - { label: before-3, sha: 5026d7a85c6967f0eb83e1f2e3e830fa1f6d7af8 }
+          - { label: before-2, sha: a7df4251d9bf70fabd23251dd16044efa4df4f23 }
+          - { label: before-1, sha: 2032f159ca00e58590141bdf6709884b614f2741 }
+          - { label: bump, sha: f0598d5e3db01af19987b9c0ee737d89bc7b179e }
+          - { label: after-1, sha: 902826d081096e6cf06a6987bf61b4470a561009 }
+          - { label: after-2, sha: 457d0a14bb2448b03eae0f1809d589f11fdb8d7b }
+    steps:
+      - name: Check out the experiment's scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/ci/namespace-image
+      - name: Keep the match check outside the workspace
+        run: cp scripts/ci/namespace-image/use_image.py "$RUNNER_TEMP/use_image.py"
+      - name: Check out the commit of main to build
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: cslib-community/cslib-frontier
+          ref: ${{ matrix.commit.sha }}
+
+      # Image arm: use the image's packages when they match this checkout.
+      - name: Use the image's toolchain and packages
+        id: image
+        if: matrix.arm == 'image'
+        run: python3 -B "$RUNNER_TEMP/use_image.py"
+
+      # Today's setup, as in `lean-checks`: the plain arm always, the image arm after a mismatch.
+      - name: Restore .lake/packages from the Actions cache
+        id: packages-cache
+        if: steps.image.outputs.matched != 'true'
+        continue-on-error: true
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ./.lake/packages
+          key: image-exp-lake-packages-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('./lean-toolchain') }}-${{ hashFiles('./lake-manifest.json') }}
+      - name: Install Lean
+        if: steps.image.outputs.matched != 'true'
+        uses: ./.github/actions/install-lean
+      - name: Restore Mathlib cache with retries
+        if: steps.image.outputs.matched != 'true'
+        continue-on-error: true
+        timeout-minutes: 10
+        run: python3 -B scripts/cache/get_mathlib.py --lean-action
+
+      # Both arms from here on.
+      - name: Build the dependencies
+        id: dependencies
+        run: |
+          set -o pipefail
+          lake build Cslib 2>&1 | tee "$RUNNER_TEMP/dependencies.log" | tail -n 20
+          echo "built=$(grep -c '] Built ' "$RUNNER_TEMP/dependencies.log" || true)" >> "$GITHUB_OUTPUT"
+      - name: Restore build outputs from the remote cache
+        continue-on-error: true
+        timeout-minutes: 10
+        run: scripts/cache/get-missing.sh
+      - name: lake build
+        id: build
+        run: |
+          set -o pipefail
+          lake build --wfail --iofail @cslib-frontier CslibFrontierTests @/mk_all @/checkInitImports @mathlib/lint-style 2>&1 | tee "$RUNNER_TEMP/build.log" | tail -n 40
+          echo "built=$(grep -c '] Built ' "$RUNNER_TEMP/build.log" || true)" >> "$GITHUB_OUTPUT"
+      - name: Report
+        if: always()
+        env:
+          ARM: ${{ matrix.arm }}
+          LABEL: ${{ matrix.commit.label }}
+          MATCHED: ${{ steps.image.outputs.matched }}
+          PACKAGES_HIT: ${{ steps.packages-cache.outputs.cache-hit }}
+          DEPENDENCIES_BUILT: ${{ steps.dependencies.outputs.built }}
+          FRONTIER_BUILT: ${{ steps.build.outputs.built }}
+        run: |
+          echo "IMAGE_EXPERIMENT_RESULT arm=$ARM commit=$LABEL image_matched=${MATCHED:-n/a} packages_cache_hit=${PACKAGES_HIT:-n/a} dependency_modules_built=${DEPENDENCIES_BUILT:-n/a} frontier_modules_built=${FRONTIER_BUILT:-n/a}" | tee -a "$GITHUB_STEP_SUMMARY"
+          df -h / "$GITHUB_WORKSPACE" | tee -a "$GITHUB_STEP_SUMMARY"
